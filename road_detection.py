@@ -2,9 +2,12 @@
 import cv2
 import dxcam
 import numpy as np
+from controller import PIDController
+
 
 def nothing(value):
     pass
+
 
 # Настройки распознавания
 cv2.namedWindow("Settings")
@@ -12,6 +15,22 @@ cv2.namedWindow("Settings")
 cv2.createTrackbar("S Max", "Settings", 65, 255, nothing)
 cv2.createTrackbar("V Min", "Settings", 125, 255, nothing)
 cv2.createTrackbar("Car Center", "Settings", 520, 959, nothing)
+
+# Создание PID-регулятора
+controller = PIDController()
+
+# Область поиска дороги
+polygon = np.array([
+    [280, 282],
+    [370, 248],
+    [650, 248],
+    [720, 282]
+], dtype=np.int32)
+
+roi = np.zeros((540, 960), dtype=np.uint8)
+cv2.fillPoly(roi, [polygon], 255)
+
+kernel = np.ones((3, 3), np.uint8)
 
 # Запуск захвата экрана
 camera = dxcam.create(
@@ -23,6 +42,7 @@ camera.start(target_fps=60, video_mode=False)
 
 try:
     while True:
+
         frame = camera.get_latest_frame()
 
         if frame is None:
@@ -32,6 +52,7 @@ try:
 
         hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
 
+        # Получение настроек
         s_max = cv2.getTrackbarPos("S Max", "Settings")
         v_min = cv2.getTrackbarPos("V Min", "Settings")
         car_center = cv2.getTrackbarPos(
@@ -44,27 +65,15 @@ try:
 
         mask = cv2.inRange(hsv, lower, upper)
 
-        # Область поиска дороги
-        polygon = np.array([
-            [280, 282],
-            [370, 248],
-            [650, 248],
-            [720, 282]
-        ], dtype=np.int32)
-
-        roi = np.zeros(mask.shape, dtype=np.uint8)
-
-        cv2.fillPoly(roi, [polygon], 255)
+        # Ограничение области поиска
         mask = cv2.bitwise_and(mask, roi)
 
         # Удаление шума
-        kernel = np.ones((3, 3), np.uint8)
-
         mask = cv2.morphologyEx(
             mask, cv2.MORPH_OPEN, kernel
         )
 
-        # Подсветка найденной поверхности
+        # Подсветка дороги
         overlay = frame.copy()
         overlay[mask > 0] = (0, 255, 0)
 
@@ -72,7 +81,7 @@ try:
             frame, 0.6, overlay, 0.4, 0
         )
 
-        # Поиск центра на нескольких линиях
+        # Поиск центра дороги
         centers = []
 
         for y in [252, 258, 264, 270, 276]:
@@ -82,7 +91,6 @@ try:
             if len(pixels) == 0:
                 continue
 
-            # Разделение на непрерывные участки
             groups = np.split(
                 pixels,
                 np.where(np.diff(pixels) > 1)[0] + 1
@@ -100,8 +108,11 @@ try:
             centers.append(center)
 
             cv2.circle(
-                result, (center, y),
-                4, (0, 255, 0), -1
+                result,
+                (center, y),
+                4,
+                (0, 255, 0),
+                -1
             )
 
         # Опорное направление машины
@@ -109,23 +120,31 @@ try:
             result,
             (car_center, 240),
             (car_center, 320),
-            (0, 255, 255), 2
+            (0, 255, 255),
+            2
         )
 
+        # Если дорога найдена
         if len(centers) >= 3:
 
             road_center = int(np.median(centers))
 
+            # Расчёт отклонения
             error = road_center - car_center
 
+            # Расчёт силы поворота
+            steering = controller.update(error)
+
+            # Центр дороги
             cv2.line(
                 result,
                 (road_center, 240),
                 (road_center, 320),
-                (0, 255, 0), 2
+                (0, 255, 0),
+                2
             )
 
-            # Определение направления
+            # Направление коррекции
             if error < -15:
                 direction = "LEFT"
 
@@ -135,39 +154,68 @@ try:
             else:
                 direction = "STRAIGHT"
 
+            # Отображение направления
             cv2.putText(
                 result,
                 f"Direction: {direction}",
                 (20, 40),
                 cv2.FONT_HERSHEY_SIMPLEX,
-                1, (0, 255, 0), 2
+                1,
+                (0, 255, 0),
+                2
             )
 
+            # Отображение отклонения
             cv2.putText(
                 result,
                 f"Error: {error}",
                 (20, 80),
                 cv2.FONT_HERSHEY_SIMPLEX,
-                1, (0, 255, 255), 2
+                1,
+                (0, 255, 255),
+                2
             )
 
-        else:
+            # Отображение силы поворота
             cv2.putText(
                 result,
-                "ROAD NOT FOUND",
-                (20, 40),
+                f"Steering: {steering:.2f}",
+                (20, 120),
                 cv2.FONT_HERSHEY_SIMPLEX,
-                1, (0, 0, 255), 2
+                1,
+                (255, 255, 0),
+                2
             )
 
+        # Если дорога потеряна
+        else:
+            controller.reset()
+
+            cv2.putText(
+                result,
+                "Road Not Found",
+                (20, 40),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                1,
+                (0, 0, 255),
+                2
+
+            )
+
+        # Границы области поиска
         cv2.polylines(
-            result, [polygon], True,
-            (255, 255, 0), 2
+            result,
+            [polygon],
+            True,
+            (255, 255, 0),
+            2
         )
 
+        # Отображение окон
         cv2.imshow("Road Detection", result)
         cv2.imshow("Road Mask", mask)
 
+        # Выход по Q
         if cv2.waitKey(1) & 0xFF == ord("q"):
             break
 
