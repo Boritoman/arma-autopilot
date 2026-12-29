@@ -1,30 +1,39 @@
 
 import cv2
-import mss
-import numpy as np
+import dxcam
 import time
 
-print("Запуск захвата экрана...")
+# Создание камеры DirectX
+camera = dxcam.create(
+    output_idx=0,
+    output_color="BGR"
+)
 
-with mss.mss() as sct:
-    monitor = sct.monitors[1]
+# Запуск захвата
+camera.start(
+    target_fps=60,
+    video_mode=False
+)
 
-    previous_time = time.perf_counter()
+previous_time = time.perf_counter()
+fps = 0
 
+try:
     while True:
-        # Захват изображения
-        frame = np.array(sct.grab(monitor))
+        frame = camera.get_latest_frame()
 
-        # Преобразование цветов
-        frame = cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
+        if frame is None:
+            continue
 
-        # Уменьшение размера изображения
         frame = cv2.resize(frame, (960, 540))
 
-        # Подсчёт FPS
+        # Расчёт среднего FPS
         current_time = time.perf_counter()
-        fps = 1 / max(current_time - previous_time, 0.000001)
+        delta = current_time - previous_time
         previous_time = current_time
+
+        current_fps = 1 / max(delta, 0.000001)
+        fps = fps * 0.9 + current_fps * 0.1
 
         # Отображение FPS
         cv2.putText(
@@ -37,11 +46,12 @@ with mss.mss() as sct:
             2
         )
 
-        # Отображение изображения
-        cv2.imshow("Arma Autopilot - Camera", frame)
+        cv2.imshow("Arma Autopilot - DXcam", frame)
 
-        # Выход при нажатии Q
         if cv2.waitKey(1) & 0xFF == ord("q"):
             break
 
-cv2.destroyAllWindows()
+finally:
+    camera.stop()
+    cv2.destroyAllWindows()
+s

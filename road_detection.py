@@ -3,6 +3,7 @@ import cv2
 import dxcam
 import numpy as np
 from controller import PIDController
+from input_control import KeyboardSteering
 
 
 def nothing(value):
@@ -15,6 +16,7 @@ cv2.namedWindow("Settings")
 cv2.createTrackbar("S Max", "Settings", 65, 255, nothing)
 cv2.createTrackbar("V Min", "Settings", 125, 255, nothing)
 cv2.createTrackbar("Car Center", "Settings", 520, 959, nothing)
+cv2.createTrackbar("Autopilot", "Settings", 0, 1, nothing)
 
 # Создание PID-регулятора
 controller = PIDController()
@@ -38,10 +40,23 @@ camera = dxcam.create(
     output_color="BGR"
 )
 
+
 camera.start(target_fps=60, video_mode=False)
+driver = KeyboardSteering(test_only=False)
+last_switch = 0
+print("Keyboard controller started", flush=True)
 
 try:
     while True:
+        switch = cv2.getTrackbarPos("Autopilot", "Settings")
+
+        if switch != last_switch:
+            if switch == 1:
+                driver.arm()
+            else:
+                driver.stop()
+
+            last_switch = switch
 
         frame = camera.get_latest_frame()
 
@@ -134,6 +149,7 @@ try:
 
             # Расчёт силы поворота
             steering = controller.update(error)
+            driver.update(steering)
 
             # Центр дороги
             cv2.line(
@@ -190,6 +206,7 @@ try:
         # Если дорога потеряна
         else:
             controller.reset()
+            driver.update(None)
 
             cv2.putText(
                 result,
@@ -212,6 +229,15 @@ try:
         )
 
         # Отображение окон
+        cv2.putText(
+            result,
+            f"Autopilot: {driver.status}",
+            (20, 160),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            1,
+            (0, 255, 255),
+            2
+        )
         cv2.imshow("Road Detection", result)
         cv2.imshow("Road Mask", mask)
 
@@ -220,5 +246,6 @@ try:
             break
 
 finally:
+    driver.close()
     camera.stop()
     cv2.destroyAllWindows()
