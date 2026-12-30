@@ -1,27 +1,47 @@
 
 import cv2
-import dxcam
+import mss
 import numpy as np
+import time
+
 from controller import PIDController
-from input_control import KeyboardSteering
+from input_control import GamepadSteering
 
 
 def nothing(value):
     pass
 
 
-# Настройки распознавания
-cv2.namedWindow("Settings")
+# ==========================================
+# SETTINGS
+# ==========================================
 
-cv2.createTrackbar("S Max", "Settings", 65, 255, nothing)
-cv2.createTrackbar("V Min", "Settings", 125, 255, nothing)
+cv2.namedWindow("Settings", cv2.WINDOW_NORMAL)
+cv2.resizeWindow("Settings", 450, 220)
+
+cv2.createTrackbar("S Max", "Settings", 85, 255, nothing)
+cv2.createTrackbar("V Min", "Settings", 70, 255, nothing)
 cv2.createTrackbar("Car Center", "Settings", 520, 959, nothing)
 cv2.createTrackbar("Autopilot", "Settings", 0, 1, nothing)
 
-# Создание PID-регулятора
+cv2.namedWindow("Road Detection", cv2.WINDOW_NORMAL)
+cv2.namedWindow("Road Mask", cv2.WINDOW_NORMAL)
+
+cv2.resizeWindow("Road Detection", 960, 540)
+cv2.resizeWindow("Road Mask", 960, 540)
+
+
+# ==========================================
+# CONTROLLER
+# ==========================================
+
 controller = PIDController()
 
-# Область поиска дороги
+
+# ==========================================
+# ROAD AREA
+# ==========================================
+
 polygon = np.array([
     [280, 282],
     [370, 248],
@@ -30,73 +50,147 @@ polygon = np.array([
 ], dtype=np.int32)
 
 roi = np.zeros((540, 960), dtype=np.uint8)
+
 cv2.fillPoly(roi, [polygon], 255)
 
 kernel = np.ones((3, 3), np.uint8)
 
-# Запуск захвата экрана
-camera = dxcam.create(
-    output_idx=0,
-    output_color="BGR"
+
+# ==========================================
+# LIGHT CORRECTION
+# ==========================================
+
+clahe = cv2.createCLAHE(
+    clipLimit=2.0,
+    tileGridSize=(8, 8)
 )
 
 
-camera.start(target_fps=60, video_mode=False)
-driver = KeyboardSteering(test_only=False)
+# ==========================================
+# SCREEN CAPTURE
+# ==========================================
+
+camera = mss.MSS()
+monitor = camera.monitors[1]
+
+print("Camera initialized", flush=True)
+
+driver = GamepadSteering()
+
 last_switch = 0
-print("Keyboard controller started", flush=True)
+last_frame_time = time.perf_counter()
+
+# Initial preview
+preview = np.zeros((540, 960, 3), dtype=np.uint8)
+
+cv2.putText(
+    preview,
+    "Waiting for screen capture...",
+    (30, 60),
+    cv2.FONT_HERSHEY_SIMPLEX,
+    1,
+    (255, 255, 255),
+    2
+)
+
+cv2.imshow("Road Detection", preview)
+cv2.imshow("Road Mask", roi * 0)
+
+print("Road detection started", flush=True)
+
+
+# ==========================================
+# MAIN LOOP
+# ==========================================
 
 try:
+
     while True:
-        switch = cv2.getTrackbarPos("Autopilot", "Settings")
+
+        # Process window events
+        if cv2.waitKey(1) & 0xFF == ord("q"):
+            break
+
+        # Autopilot switch
+        switch = cv2.getTrackbarPos(
+            "Autopilot", "Settings"
+        )
 
         if switch != last_switch:
+
             if switch == 1:
                 driver.arm()
+
             else:
                 driver.stop()
 
             last_switch = switch
 
-        frame = camera.get_latest_frame()
+                # Capture a fresh frame
+        frame = np.array(camera.grab(monitor))
 
-        if frame is None:
-            continue
+        frame = cv2.cvtColor(
+            frame, cv2.COLOR_BGRA2BGR
+        )
+
+        last_frame_time = time.perf_counter()
 
         frame = cv2.resize(frame, (960, 540))
 
-        hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+        # Convert to HSV
+        hsv = cv2.cvtColor(
+            frame, cv2.COLOR_BGR2HSV
+        )
 
-        # Получение настроек
-        s_max = cv2.getTrackbarPos("S Max", "Settings")
-        v_min = cv2.getTrackbarPos("V Min", "Settings")
+        # Improve contrast in shadows
+        h, s, v = cv2.split(hsv)
+
+        v = clahe.apply(v)
+
+        hsv = cv2.merge((h, s, v))
+
+        # Get settings
+        s_max = cv2.getTrackbarPos(
+            "S Max", "Settings"
+        )
+
+        v_min = cv2.getTrackbarPos(
+            "V Min", "Settings"
+        )
+
         car_center = cv2.getTrackbarPos(
             "Car Center", "Settings"
         )
 
-        # Цветовой фильтр
+        # Road color filter
         lower = np.array([0, 0, v_min])
         upper = np.array([179, s_max, 255])
 
-        mask = cv2.inRange(hsv, lower, upper)
-
-        # Ограничение области поиска
-        mask = cv2.bitwise_and(mask, roi)
-
-        # Удаление шума
-        mask = cv2.morphologyEx(
-            mask, cv2.MORPH_OPEN, kernel
+        mask = cv2.inRange(
+            hsv, lower, upper
         )
 
-        # Подсветка дороги
+        mask = cv2.bitwise_and(mask, roi)
+
+        # Remove noise
+        mask = cv2.morphologyEx(
+            mask,
+            cv2.MORPH_OPEN,
+            kernel
+        )
+
+        # Highlight detected road
         overlay = frame.copy()
+
         overlay[mask > 0] = (0, 255, 0)
 
         result = cv2.addWeighted(
-            frame, 0.6, overlay, 0.4, 0
+            frame, 0.6,
+            overlay, 0.4,
+            0
         )
 
-        # Поиск центра дороги
+        # Find road center
         centers = []
 
         for y in [252, 258, 264, 270, 276]:
@@ -118,6 +212,7 @@ try:
 
             left = int(longest[0])
             right = int(longest[-1])
+
             center = (left + right) // 2
 
             centers.append(center)
@@ -130,7 +225,7 @@ try:
                 -1
             )
 
-        # Опорное направление машины
+        # Vehicle center
         cv2.line(
             result,
             (car_center, 240),
@@ -139,19 +234,19 @@ try:
             2
         )
 
-        # Если дорога найдена
+        # Road detected
         if len(centers) >= 3:
 
             road_center = int(np.median(centers))
 
-            # Расчёт отклонения
             error = road_center - car_center
 
-            # Расчёт силы поворота
             steering = controller.update(error)
+
+            # Send steering to virtual gamepad
             driver.update(steering)
 
-            # Центр дороги
+            # Draw road center
             cv2.line(
                 result,
                 (road_center, 240),
@@ -160,7 +255,6 @@ try:
                 2
             )
 
-            # Направление коррекции
             if error < -15:
                 direction = "LEFT"
 
@@ -170,7 +264,6 @@ try:
             else:
                 direction = "STRAIGHT"
 
-            # Отображение направления
             cv2.putText(
                 result,
                 f"Direction: {direction}",
@@ -181,7 +274,6 @@ try:
                 2
             )
 
-            # Отображение отклонения
             cv2.putText(
                 result,
                 f"Error: {error}",
@@ -192,7 +284,6 @@ try:
                 2
             )
 
-            # Отображение силы поворота
             cv2.putText(
                 result,
                 f"Steering: {steering:.2f}",
@@ -203,32 +294,24 @@ try:
                 2
             )
 
-        # Если дорога потеряна
+        # Road lost
         else:
+
             controller.reset()
+
             driver.update(None)
 
             cv2.putText(
                 result,
-                "Road Not Found",
+                "ROAD NOT FOUND",
                 (20, 40),
                 cv2.FONT_HERSHEY_SIMPLEX,
                 1,
                 (0, 0, 255),
                 2
-
             )
 
-        # Границы области поиска
-        cv2.polylines(
-            result,
-            [polygon],
-            True,
-            (255, 255, 0),
-            2
-        )
-
-        # Отображение окон
+        # Autopilot status
         cv2.putText(
             result,
             f"Autopilot: {driver.status}",
@@ -238,14 +321,31 @@ try:
             (0, 255, 255),
             2
         )
+
+        # Draw detection area
+        cv2.polylines(
+            result,
+            [polygon],
+            True,
+            (255, 255, 0),
+            2
+        )
+
+        # Show windows
         cv2.imshow("Road Detection", result)
         cv2.imshow("Road Mask", mask)
 
-        # Выход по Q
-        if cv2.waitKey(1) & 0xFF == ord("q"):
-            break
+
+except KeyboardInterrupt:
+
+    print("Program stopped", flush=True)
+
 
 finally:
+
     driver.close()
-    camera.stop()
+
+    camera.close()
     cv2.destroyAllWindows()
+
+    print("All devices disconnected", flush=True)

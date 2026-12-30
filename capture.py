@@ -54,4 +54,3 @@ try:
 finally:
     camera.stop()
     cv2.destroyAllWindows()
-s

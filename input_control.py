@@ -1,9 +1,12 @@
 
+import os
 import time
 import ctypes
 import threading
+import vgamepad as vg
+
 from ctypes import wintypes
-from pynput.keyboard import Controller
+
 
 user32 = ctypes.windll.user32
 
@@ -15,29 +18,56 @@ user32.GetWindowTextW.argtypes = [
     ctypes.c_int
 ]
 
+user32.GetWindowThreadProcessId.argtypes = [
+    wintypes.HWND,
+    ctypes.POINTER(wintypes.DWORD)
+]
+
 
 def game_is_active():
+
     hwnd = user32.GetForegroundWindow()
+
+    if not hwnd:
+        return False
+
+    process_id = wintypes.DWORD()
+
+    user32.GetWindowThreadProcessId(
+        hwnd,
+        ctypes.byref(process_id)
+    )
+
+    # Ignore our own windows
+    if process_id.value == os.getpid():
+        return False
+
     title = ctypes.create_unicode_buffer(512)
 
-    user32.GetWindowTextW(hwnd, title, 512)
+    user32.GetWindowTextW(
+        hwnd,
+        title,
+        512
+    )
 
     return "arma reforger" in title.value.lower()
 
 
-class KeyboardSteering:
+class GamepadSteering:
 
-    def __init__(self, test_only=True):
-        self.keyboard = Controller()
-        self.test_only = test_only
+    def __init__(self):
+
+        self.gamepad = vg.VX360Gamepad()
+
         self.enabled = False
         self.steering = None
         self.last_update = 0
-        self.held_key = None
-        self.running = True
         self.start_time = None
-        self.status = "OFF"
         self.lost_since = None
+        self.status = "OFF"
+
+        self.lock = threading.Lock()
+        self.closed = threading.Event()
 
         self.thread = threading.Thread(
             target=self.loop,
@@ -46,131 +76,126 @@ class KeyboardSteering:
 
         self.thread.start()
 
+        print("Virtual gamepad connected", flush=True)
+
     def arm(self):
-        self.enabled = False
-        self.start_time = time.perf_counter() + 5
-        self.status = "STARTING"
+
+        with self.lock:
+            self.enabled = False
+            self.start_time = time.perf_counter() + 5
+            self.lost_since = None
+            self.status = "STARTING"
 
         print("Starting in 5 seconds", flush=True)
 
     def stop(self):
-        self.enabled = False
-        self.start_time = None
-        self.status = "OFF"
+
+        with self.lock:
+            self.enabled = False
+            self.start_time = None
+            self.lost_since = None
+            self.status = "OFF"
 
     def update(self, steering):
-        self.steering = steering
-        self.last_update = time.perf_counter()
 
-    def release(self):
-        if self.held_key is not None:
-
-            if not self.test_only:
-                self.keyboard.release(self.held_key)
-
-            self.held_key = None
-
-    def set_key(self, key):
-        if key == self.held_key:
-            return
-
-        self.release()
-
-        if key is not None:
-
-            if not self.test_only:
-                self.keyboard.press(key)
-
-            self.held_key = key
+        with self.lock:
+            self.steering = steering
+            self.last_update = time.perf_counter()
 
     def loop(self):
 
         try:
-            while self.running:
 
-                now = time.perf_counter()
-                steering = self.steering
+            while not self.closed.is_set():
 
-                valid = (
-                    game_is_active()
-                    and steering is not None
-                    and now - self.last_update < 0.35
-                )
+                active = game_is_active()
 
-                if self.start_time is not None:
+                with self.lock:
 
-                    remaining = self.start_time - now
+                    now = time.perf_counter()
 
-                    if remaining > 0:
-                        self.status = f"STARTING: {remaining:.1f}"
+                    valid = (
+                        active
+                        and self.steering is not None
+                        and now - self.last_update < 0.35
+                    )
 
-                    else:
-                        self.start_time = None
-                        self.enabled = valid
+                    # Start countdown
+                    if self.start_time is not None:
 
-                        if valid:
-                            self.status = "ON"
-                            print("Autopilot ON", flush=True)
+                        remaining = self.start_time - now
+
+                        if remaining > 0:
+                            self.status = (
+                                f"STARTING: {remaining:.1f}"
+                            )
+
                         else:
-                            self.status = "START FAILED"
-                            print("Start failed", flush=True)
+                            self.start_time = None
+                            self.enabled = valid
 
-                if self.enabled:
+                            if valid:
+                                self.status = "ON"
+                                print("Autopilot ON", flush=True)
 
-                    if not game_is_active():
-                        self.stop()
-                        self.lost_since = None
-                        print("OFF: window lost", flush=True)
+                            else:
+                                self.status = "START FAILED"
+                                print("Start failed", flush=True)
 
-                    elif not valid:
+                    # Safety checks
+                    if self.enabled:
 
-                        self.status = "WAITING FOR ROAD"
-
-                        if self.lost_since is None:
-                            self.lost_since = now
-
-                        elif now - self.lost_since > 1.0:
-                            self.stop()
+                        if not active:
+                            self.enabled = False
                             self.lost_since = None
-                            print("OFF: road lost", flush=True)
+                            self.status = "WINDOW LOST"
 
-                    else:
-                        self.lost_since = None
+                        elif not valid:
 
-                else:
-                    self.lost_since = None
+                            self.status = "WAITING FOR ROAD"
 
-                key = None
+                            if self.lost_since is None:
+                                self.lost_since = now
 
-                if self.enabled and valid and steering is not None:
+                            elif now - self.lost_since > 1:
+                                self.enabled = False
+                                self.status = "ROAD LOST"
 
-                    strength = min(abs(steering), 1.0)
-                    phase = (now % 0.25) / 0.25
+                        else:
+                            self.lost_since = None
 
-                    if strength > 0.12 and phase < strength:
+                    # Default neutral position
+                    steering = 0.0
 
-                        key = "a" if steering < 0 else "d"
+                    if self.enabled and valid:
 
-                    direction = "NONE"
+                        steering = max(
+                            -1.0,
+                            min(1.0, self.steering)
+                        )
 
-                    if steering < -0.12:
-                        direction = "LEFT"
+                        if abs(steering) < 0.08:
+                            steering = 0.0
 
-                    elif steering > 0.12:
-                        direction = "RIGHT"
+                        self.status = f"ON: {steering:.2f}"
 
-                    prefix = "TEST" if self.test_only else "ON"
+                    # Virtual joystick
+                    self.gamepad.left_joystick(
+                        x_value=int(steering * 32767),
+                        y_value=0
+                    )
 
-                    self.status = f"{prefix}: {direction}"
+                    self.gamepad.update()
 
-                self.set_key(key)
-
-                time.sleep(0.01)
+                time.sleep(0.02)
 
         finally:
-            self.release()
+
+            self.gamepad.reset()
+            self.gamepad.update()
 
     def close(self):
+
         self.stop()
-        self.running = False
+        self.closed.set()
         self.thread.join()

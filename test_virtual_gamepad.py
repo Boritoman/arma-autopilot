@@ -2,7 +2,7 @@
 import vgamepad as vg
 import time
 
-gamepad = vg.VX360Gamepad()
+gamepad = vg.VDS4Gamepad()
 
 print("Virtual controller connected")
 print("Test starts in 10 seconds")
