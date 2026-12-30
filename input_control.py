@@ -38,32 +38,31 @@ def game_is_active():
         ctypes.byref(process_id)
     )
 
-    # Ignore our own windows
     if process_id.value == os.getpid():
         return False
 
     title = ctypes.create_unicode_buffer(512)
 
-    user32.GetWindowTextW(
-        hwnd,
-        title,
-        512
-    )
+    user32.GetWindowTextW(hwnd, title, 512)
 
     return "arma reforger" in title.value.lower()
 
 
 class GamepadSteering:
 
-    def __init__(self):
+    def __init__(self, auto_gas=False):
 
         self.gamepad = vg.VX360Gamepad()
 
+        self.auto_gas = auto_gas
         self.enabled = False
         self.steering = None
+        self.gas = 0.0
+
         self.last_update = 0
         self.start_time = None
         self.lost_since = None
+        self.run_until = None
         self.status = "OFF"
 
         self.lock = threading.Lock()
@@ -84,6 +83,7 @@ class GamepadSteering:
             self.enabled = False
             self.start_time = time.perf_counter() + 5
             self.lost_since = None
+            self.run_until = None
             self.status = "STARTING"
 
         print("Starting in 5 seconds", flush=True)
@@ -94,6 +94,7 @@ class GamepadSteering:
             self.enabled = False
             self.start_time = None
             self.lost_since = None
+            self.run_until = None
             self.status = "OFF"
 
     def update(self, steering):
@@ -135,19 +136,21 @@ class GamepadSteering:
                             self.enabled = valid
 
                             if valid:
+
+                                if self.auto_gas:
+                                    self.run_until = now + 50
+
                                 self.status = "ON"
                                 print("Autopilot ON", flush=True)
 
                             else:
                                 self.status = "START FAILED"
-                                print("Start failed", flush=True)
 
                     # Safety checks
                     if self.enabled:
 
                         if not active:
                             self.enabled = False
-                            self.lost_since = None
                             self.status = "WINDOW LOST"
 
                         elif not valid:
@@ -164,8 +167,16 @@ class GamepadSteering:
                         else:
                             self.lost_since = None
 
+                    # Automatic test timeout
+                    if self.enabled and self.run_until is not None:
+
+                        if now >= self.run_until:
+                            self.enabled = False
+                            self.status = "TEST COMPLETED"
+
                     # Default neutral position
                     steering = 0.0
+                    target_gas = 0.0
 
                     if self.enabled and valid:
 
@@ -177,13 +188,49 @@ class GamepadSteering:
                         if abs(steering) < 0.08:
                             steering = 0.0
 
-                        self.status = f"ON: {steering:.2f}"
+                        # Automatic gas
+                        if self.auto_gas:
 
-                    # Virtual joystick
+                            turn = abs(steering)
+
+                            if turn < 0.15:
+                                target_gas = 1
+
+                            elif turn < 0.50:
+                                target_gas = 0.90
+
+                            else:
+                                target_gas = 0.60
+
+                        self.status = (
+                            f"ON: {steering:.2f} "
+                            f"GAS: {target_gas * 100:.0f}%"
+                        )
+
+                    # Smooth acceleration
+                    if target_gas > self.gas:
+
+                        self.gas = min(
+                            target_gas,
+                            self.gas + 0.02
+                        )
+
+                    else:
+                        self.gas = target_gas
+
+                    # Steering
                     self.gamepad.left_joystick(
                         x_value=int(steering * 32767),
                         y_value=0
                     )
+
+                    # Gas
+                    self.gamepad.right_trigger(
+                        value=int(self.gas * 255)
+                    )
+
+                    # Brake remains disabled
+                    self.gamepad.left_trigger(value=0)
 
                     self.gamepad.update()
 
@@ -191,8 +238,11 @@ class GamepadSteering:
 
         finally:
 
-            self.gamepad.reset()
-            self.gamepad.update()
+            # Send neutral state before disconnecting
+            for i in range(10):
+                self.gamepad.reset()
+                self.gamepad.update()
+                time.sleep(0.05)
 
     def close(self):
 

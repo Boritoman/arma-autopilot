@@ -75,7 +75,7 @@ monitor = camera.monitors[1]
 
 print("Camera initialized", flush=True)
 
-driver = GamepadSteering()
+driver = GamepadSteering(auto_gas=True)
 
 last_switch = 0
 last_frame_time = time.perf_counter()
