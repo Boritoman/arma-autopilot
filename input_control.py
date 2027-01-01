@@ -62,6 +62,7 @@ class GamepadSteering:
         self.last_update = 0
         self.start_time = None
         self.lost_since = None
+        self.recovery_since = None
         self.run_until = None
         self.status = "OFF"
 
@@ -83,6 +84,7 @@ class GamepadSteering:
             self.enabled = False
             self.start_time = time.perf_counter() + 5
             self.lost_since = None
+            self.recovery_since = None
             self.run_until = None
             self.status = "STARTING"
 
@@ -94,6 +96,7 @@ class GamepadSteering:
             self.enabled = False
             self.start_time = None
             self.lost_since = None
+            self.recovery_since = None
             self.run_until = None
             self.status = "OFF"
 
@@ -151,22 +154,40 @@ class GamepadSteering:
 
                         if not active:
                             self.enabled = False
+                            self.lost_since = None
+                            self.recovery_since = None
                             self.status = "WINDOW LOST"
 
                         elif not valid:
 
-                            self.status = "WAITING FOR ROAD"
+                            self.recovery_since = None
 
                             if self.lost_since is None:
                                 self.lost_since = now
 
-                            elif now - self.lost_since > 1:
-                                self.enabled = False
+                            if now - self.lost_since > 1.0:
                                 self.status = "ROAD LOST"
+                            else:
+                                self.status = "WAITING FOR ROAD"
 
-                        else:
-                            self.lost_since = None
+                        elif self.lost_since is not None:
 
+                            if self.recovery_since is None:
+                                self.recovery_since = now
+
+                            if now - self.recovery_since < 0.5:
+                                valid = False
+                                self.status = "RECOVERING ROAD"
+
+                            else:
+                                self.lost_since = None
+                                self.recovery_since = None
+                                self.status = "ON"
+
+                                print(
+                                    "Road recovered - Autopilot resumed",
+                                    flush=True
+                                )
                     # Automatic test timeout
                     if self.enabled and self.run_until is not None:
 

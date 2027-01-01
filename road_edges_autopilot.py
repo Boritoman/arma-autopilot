@@ -197,6 +197,7 @@ with mss.MSS() as camera:
 
         # Find road boundaries
         centers = []
+        center_points = []
 
         rows = np.linspace(
             top + 4, bottom - 4, 5
@@ -248,6 +249,7 @@ with mss.MSS() as camera:
             ) // 2
 
             centers.append(road_center)
+            center_points.append((road_center, y))
 
             cv2.circle(
                 result, (left_edge, y),
@@ -264,30 +266,50 @@ with mss.MSS() as camera:
                 4, (0, 255, 0), -1
             )
 
-        if len(centers) >= 3:
+        if len(center_points) >= 3 and np.ptp(
+            [p[1] for p in center_points]
+        ) >= 8:
 
-            road_center = int(np.median(centers))
+            points = np.array(center_points)
+
+            xs = points[:, 0]
+            ys = points[:, 1]
+
+            slope, intercept = np.polyfit(ys, xs, 1)
+
+            near_y = int(max(ys))
+            far_y = int(min(ys))
+
+            near_center = int(slope * near_y + intercept)
+            far_center = int(slope * far_y + intercept)
+
+            target_center = (
+                near_center * 0.35
+                + far_center * 0.65
+            )
+
             car_center = get("Car Center")
-            error = road_center - car_center
+            error = target_center - car_center
+
             steering = controller.update(error)
             driver.update(steering)
 
             cv2.line(
                 result,
-                (road_center, top),
-                (road_center, bottom),
-                (0, 255, 0), 2
+                (near_center, near_y),
+                (far_center, far_y),
+                (0, 255, 0), 3
             )
 
-            status = "ROAD EDGES FOUND"
+            status = "ROAD FOUND"
             color = (0, 255, 0)
 
         else:
-        
+            controller.reset()
+            driver.update(None)
+
             status = "LOW CONFIDENCE"
             color = (0, 0, 255)
-            controller.reset()
-            driver.update(None)       
 
         cv2.putText(
             result, status, (20, 40),
@@ -307,6 +329,7 @@ with mss.MSS() as camera:
             result, [polygon], True,
             (0, 255, 255), 2
         )
+
         cv2.putText(
             result,
             f"Autopilot: {driver.status}",
@@ -314,11 +337,13 @@ with mss.MSS() as camera:
             cv2.FONT_HERSHEY_SIMPLEX,
             0.8, (0, 255, 255), 2
         )
+
         cv2.imshow("Road Edges", result)
         cv2.imshow("Edge Mask", edges)
         cv2.imshow("Road Mask", mask)
 
         if cv2.waitKey(1) & 0xFF == ord("q"):
             break
+
 driver.close()
 cv2.destroyAllWindows()
